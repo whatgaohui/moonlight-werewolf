@@ -134,4 +134,7 @@ export interface WerewolfGameState {
   killedThisNight: number[]   // 本夜死亡(结算前)
   speaking: boolean           // AI正在发言中
   processing: boolean         // 引擎处理中
+  // 弹窗/提示状态
+  seerResultPending: { targetId: number; targetName: string; result: 'wolf' | 'good' } | null // 待展示的查验结果
+  toast: { id: string; content: string; type: 'info' | 'success' | 'danger' } | null // 临时提示
 }

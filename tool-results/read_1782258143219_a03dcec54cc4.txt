@@ -1,0 +1,945 @@
+     1→import { create } from 'zustand'
+     2→import {
+     3→  WerewolfGameState,
+     4→  GameConfig,
+     5→  Player,
+     6→  GamePhase,
+     7→  LogEntry,
+     8→  NightAction,
+     9→  Speech,
+    10→  VoteRecord,
+    11→  RoleId,
+    12→} from './types'
+    13→import { ROLES, isWolf } from './roles'
+    14→import {
+    15→  initPlayers,
+    16→  alivePlayers,
+    17→  aliveWolves,
+    18→  checkWinner,
+    19→  resolveNight,
+    20→  tallyVotes,
+    21→  logId,
+    22→  shuffle,
+    23→  randomPick,
+    24→} from './engine'
+    25→import { countRoles } from './configs'
+    26→
+    27→interface WerewolfStore extends WerewolfGameState {
+    28→  // 视图导航
+    29→  goToSetup: () => void
+    30→  goToMenu: () => void
+    31→  startGame: (config: GameConfig) => void
+    32→  confirmRoleReveal: () => void
+    33→  restart: () => void
+    34→
+    35→  // 日志
+    36→  addLog: (entry: Omit<LogEntry, 'id' | 'timestamp'>) => void
+    37→
+    38→  // 夜晚行动（用户）
+    39→  userNightAction: (action: Partial<NightAction>) => Promise<void>
+    40→
+    41→  // 白天发言（用户）
+    42→  userSpeak: (content: string) => Promise<void>
+    43→  skipSpeak: () => Promise<void>
+    44→
+    45→  // 投票（用户）
+    46→  userVote: (targetId: number | null) => Promise<void>
+    47→
+    48→  // 猎人开枪
+    49→  userHunterShoot: (targetId: number | null) => Promise<void>
+    50→
+    51→  // 推进流程
+    52→  proceedNightPhase: () => Promise<void>
+    53→  proceedDayPhase: () => Promise<void>
+    54→
+    55→  // 内部
+    56→  _setProcessing: (v: boolean) => void
+    57→  _setPhase: (p: GamePhase) => void
+    58→}
+    59→
+    60→const initialState: WerewolfGameState = {
+    61→  view: 'menu',
+    62→  config: null,
+    63→  players: [],
+    64→  userPlayerId: 0,
+    65→  phase: 'role-reveal',
+    66→  day: 0,
+    67→  log: [],
+    68→  nightAction: null,
+    69→  speeches: [],
+    70→  votes: [],
+    71→  currentSpeaker: null,
+    72→  winner: null,
+    73→  witchAntidoteUsed: false,
+    74→  witchPoisonUsed: false,
+    75→  lastGuardTarget: null,
+    76→  hunterPending: null,
+    77→  killedThisNight: [],
+    78→  speaking: false,
+    79→  processing: false,
+    80→}
+    81→
+    82→// 调用AI后端
+    83→async function callAI(body: any): Promise<any> {
+    84→  try {
+    85→    const res = await fetch('/api/werewolf/action', {
+    86→      method: 'POST',
+    87→      headers: { 'Content-Type': 'application/json' },
+    88→      body: JSON.stringify(body),
+    89→    })
+    90→    if (!res.ok) {
+    91→      const txt = await res.text()
+    92→      console.error('AI API error', res.status, txt)
+    93→      return null
+    94→    }
+    95→    return await res.json()
+    96→  } catch (e) {
+    97→    console.error('AI call failed', e)
+    98→    return null
+    99→  }
+   100→}
+   101→
+   102→// 等待
+   103→function delay(ms: number) {
+   104→  return new Promise((r) => setTimeout(r, ms))
+   105→}
+   106→
+   107→export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
+   108→  ...initialState,
+   109→
+   110→  goToSetup: () => set({ view: 'setup' }),
+   111→  goToMenu: () => set({ ...initialState }),
+   112→
+   113→  startGame: (config) => {
+   114→    const players = initPlayers(config)
+   115→    const user = players.find((p) => p.isUser)!
+   116→    const roleCount = countRoles(config.roles as string[])
+   117→
+   118→    const log: LogEntry[] = [
+   119→      {
+   120→        id: logId(),
+   121→        type: 'system',
+   122→        day: 0,
+   123→        phase: 'role-reveal',
+   124→        content: `游戏开始！本局配置：${config.name}，共${config.playerCount}人。`,
+   125→        timestamp: Date.now(),
+   126→      },
+   127→    ]
+   128→
+   129→    set({
+   130→      ...initialState,
+   131→      view: 'role-reveal',
+   132→      config,
+   133→      players,
+   134→      userPlayerId: user.id,
+   135→      phase: 'role-reveal',
+   136→      day: 0,
+   137→      log,
+   138→      winner: null,
+   139→    })
+   140→  },
+   141→
+   142→  confirmRoleReveal: () => {
+   143→    set({ view: 'game', phase: 'night-start', day: 1 })
+   144→    // 自动进入夜晚流程
+   145→    setTimeout(() => {
+   146→      get().proceedNightPhase()
+   147→    }, 600)
+   148→  },
+   149→
+   150→  restart: () => set({ ...initialState, view: 'menu' }),
+   151→
+   152→  addLog: (entry) =>
+   153→    set((s) => ({
+   154→      log: [...s.log, { ...entry, id: logId(), timestamp: Date.now() }],
+   155→    })),
+   156→
+   157→  _setProcessing: (v) => set({ processing: v }),
+   158→  _setPhase: (p) => set({ phase: p }),
+   159→
+   160→  // ========== 夜晚流程 ==========
+   161→  proceedNightPhase: async () => {
+   162→    const state = get()
+   163→    if (state.processing) return
+   164→    set({ processing: true })
+   165→
+   166→    let phase = state.phase
+   167→    const day = state.day
+   168→    const players = state.players
+   169→
+   170→    // 初始化夜晚行动记录
+   171→    if (phase === 'night-start') {
+   172→      get().addLog({
+   173→        type: 'night',
+   174→        day,
+   175→        phase: 'night-start',
+   176→        content: `🌙 第 ${day} 夜降临，天黑请闭眼...`,
+   177→      })
+   178→      set({
+   179→        nightAction: { day, deaths: [] },
+   180→        killedThisNight: [],
+   181→      })
+   182→      // 清除上轮标记
+   183→      set({
+   184→        players: players.map((p) => ({
+   185→          ...p,
+   186→          protected: false,
+   187→          saved: false,
+   188→          poisoned: false,
+   189→        })),
+   190→      })
+   191→      phase = 'night-guard'
+   192→    }
+   193→
+   194→    // ---- 守卫 ----
+   195→    if (phase === 'night-guard') {
+   196→      const guard = state.players.find((p) => p.isAlive && p.role === 'guard')
+   197→      if (guard) {
+   198→        get().addLog({
+   199→          type: 'night',
+   200→          day,
+   201→          phase: 'night-guard',
+   202→          content: '🛡️ 守卫请睁眼，选择今晚守护的玩家...',
+   203→        })
+   204→        if (guard.isUser) {
+   205→          // 等待用户输入
+   206→          set({ phase: 'night-guard', processing: false })
+   207→          return
+   208→        } else {
+   209→          // AI 守卫决策
+   210→          const aiRes = await callAI({
+   211→            action: 'night-guard',
+   212→            playerId: guard.id,
+   213→            players: get().players.map((p) => ({
+   214→              id: p.id,
+   215→              name: p.name,
+   216→              avatar: p.avatar,
+   217→              alive: p.isAlive,
+   218→              isUser: p.isUser,
+   219→              role: p.role, // AI自己知道自己角色；后端会基于此模拟
+   220→            })),
+   221→            lastGuardTarget: get().lastGuardTarget,
+   222→            day,
+   223→          })
+   224→          const target = aiRes?.targetId ?? randomPick(alivePlayers(get().players).filter((p) => p.id !== guard.id && p.id !== get().lastGuardTarget))?.id
+   225→          set((s) => ({
+   226→            nightAction: { ...(s.nightAction as NightAction), guardTarget: target },
+   227→          }))
+   228→          await delay(500)
+   229→        }
+   230→      }
+   231→      phase = 'night-wolf'
+   232→    }
+   233→
+   234→    // ---- 狼人 ----
+   235→    if (phase === 'night-wolf') {
+   236→      const wolves = aliveWolves(get().players)
+   237→      if (wolves.length > 0) {
+   238→        get().addLog({
+   239→          type: 'night',
+   240→          day,
+   241→          phase: 'night-wolf',
+   242→          content: '🐺 狼人请睁眼，选择今晚击杀的玩家...',
+   243→          secret: true,
+   244→        })
+   245→        const userWolf = wolves.find((w) => w.isUser)
+   246→        if (userWolf) {
+   247→          // 用户是狼人，等待选择
+   248→          set({ phase: 'night-wolf', processing: false })
+   249→          return
+   250→        } else {
+   251→          // AI 狼人决策
+   252→          const targets = alivePlayers(get().players).filter((p) => !isWolf(p.role))
+   253→          const leader = wolves[0]
+   254→          const aiRes = await callAI({
+   255→            action: 'night-wolf',
+   256→            playerId: leader.id,
+   257→            players: get().players.map((p) => ({
+   258→              id: p.id,
+   259→              name: p.name,
+   260→              avatar: p.avatar,
+   261→              alive: p.isAlive,
+   262→              isUser: p.isUser,
+   263→              role: p.role,
+   264→            })),
+   265→            day,
+   266→          })
+   267→          const target = aiRes?.targetId ?? randomPick(targets)?.id
+   268→          set((s) => ({
+   269→            nightAction: { ...(s.nightAction as NightAction), wolfTarget: target },
+   270→          }))
+   271→          await delay(500)
+   272→        }
+   273→      }
+   274→      phase = 'night-seer'
+   275→    }
+   276→
+   277→    // ---- 预言家 ----
+   278→    if (phase === 'night-seer') {
+   279→      const seer = get().players.find((p) => p.isAlive && p.role === 'seer')
+   280→      if (seer) {
+   281→        get().addLog({
+   282→          type: 'night',
+   283→          day,
+   284→          phase: 'night-seer',
+   285→          content: '🔮 预言家请睁眼，选择今晚查验的玩家...',
+   286→          secret: true,
+   287→        })
+   288→        if (seer.isUser) {
+   289→          set({ phase: 'night-seer', processing: false })
+   290→          return
+   291→        } else {
+   292→          const targets = alivePlayers(get().players).filter((p) => p.id !== seer.id)
+   293→          const aiRes = await callAI({
+   294→            action: 'night-seer',
+   295→            playerId: seer.id,
+   296→            players: get().players.map((p) => ({
+   297→              id: p.id,
+   298→              name: p.name,
+   299→              avatar: p.avatar,
+   300→              alive: p.isAlive,
+   301→              isUser: p.isUser,
+   302→              role: p.role,
+   303→            })),
+   304→            day,
+   305→          })
+   306→          const target = aiRes?.targetId ?? randomPick(targets)?.id
+   307→          if (target !== undefined) {
+   308→            const targetPlayer = get().players.find((p) => p.id === target)
+   309→            const result = targetPlayer && isWolf(targetPlayer.role) ? 'wolf' : 'good'
+   310→            set((s) => ({
+   311→              nightAction: {
+   312→                ...(s.nightAction as NightAction),
+   313→                seerTarget: target,
+   314→                seerResult: result,
+   315→              },
+   316→            }))
+   317→          }
+   318→          await delay(500)
+   319→        }
+   320→      }
+   321→      phase = 'night-witch'
+   322→    }
+   323→
+   324→    // ---- 女巫 ----
+   325→    if (phase === 'night-witch') {
+   326→      const witch = get().players.find((p) => p.isAlive && p.role === 'witch')
+   327→      if (witch) {
+   328→        get().addLog({
+   329→          type: 'night',
+   330→          day,
+   331→          phase: 'night-witch',
+   332→          content: '🧪 女巫请睁眼...',
+   333→          secret: true,
+   334→        })
+   335→        if (witch.isUser) {
+   336→          set({ phase: 'night-witch', processing: false })
+   337→          return
+   338→        } else {
+   339→          // AI 女巫决策
+   340→          const wolfTarget = get().nightAction?.wolfTarget
+   341→          const canSave = !get().witchAntidoteUsed
+   342→          const canPoison = !get().witchPoisonUsed
+   343→          const aiRes = await callAI({
+   344→            action: 'night-witch',
+   345→            playerId: witch.id,
+   346→            players: get().players.map((p) => ({
+   347→              id: p.id,
+   348→              name: p.name,
+   349→              avatar: p.avatar,
+   350→              alive: p.isAlive,
+   351→              isUser: p.isUser,
+   352→              role: p.role,
+   353→            })),
+   354→            wolfTarget,
+   355→            canSave,
+   356→            canPoison,
+   357→            day,
+   358→          })
+   359→          const witchSave = canSave && aiRes?.save && day === 1 // 简化：AI女巫首夜可救
+   360→          const poisonTarget = canPoison && aiRes?.poisonTarget ? aiRes.poisonTarget : undefined
+   361→          set((s) => ({
+   362→            nightAction: {
+   363→              ...(s.nightAction as NightAction),
+   364→              witchSave,
+   365→              witchPoisonTarget: poisonTarget,
+   366→            },
+   367→          }))
+   368→          await delay(500)
+   369→        }
+   370→      }
+   371→      phase = 'night-end'
+   372→    }
+   373→
+   374→    // ---- 夜晚结算 ----
+   375→    if (phase === 'night-end') {
+   376→      const action = get().nightAction as NightAction
+   377→      const result = resolveNight(get().players, action, get().lastGuardTarget)
+   378→
+   379→      // 标记死亡天数
+   380→      const finalPlayers = result.players.map((p) => {
+   381→        if (!p.isAlive && p.deathDay === undefined && result.deaths.includes(p.id)) {
+   382→          return { ...p, deathDay: day }
+   383→        }
+   384→        return p
+   385→      })
+   386→
+   387→      // 更新药剂状态
+   388→      const antidoteUsed = get().witchAntidoteUsed || (action.witchSave === true)
+   389→      const poisonUsed = get().witchPoisonUsed || (action.witchPoisonTarget !== undefined)
+   390→
+   391→      set({
+   392→        players: finalPlayers,
+   393→        lastGuardTarget: result.newLastGuard,
+   394→        witchAntidoteUsed: antidoteUsed,
+   395→        witchPoisonUsed: poisonUsed,
+   396→        killedThisNight: result.deaths,
+   397→      })
+   398→
+   399→      get().addLog({
+   400→        type: 'night',
+   401→        day,
+   402→        phase: 'night-end',
+   403→        content:
+   404→          result.deaths.length === 0
+   405→            ? `☀️ 第 ${day} 天天亮了，昨晚平安夜，无人死亡。`
+   406→            : `☀️ 第 ${day} 天天亮了，昨晚 ${result.deaths.length} 号玩家死亡。`,
+   407→      })
+   408→
+   409→      // 检查猎人
+   410→      const huntersDied = finalPlayers.filter(
+   411→        (p) => !p.isAlive && result.deaths.includes(p.id) && p.role === 'hunter' && !p.poisoned,
+   412→      )
+   413→      if (huntersDied.length > 0) {
+   414→        const hunter = huntersDied[0]
+   415→        set({ hunterPending: hunter.id, phase: 'hunter-shoot', processing: false })
+   416→        if (hunter.isUser) {
+   417→          // 等待用户开枪
+   418→          return
+   419→        } else {
+   420→          // AI猎人开枪
+   421→          const targets = alivePlayers(finalPlayers)
+   422→          const aiRes = await callAI({
+   423→            action: 'hunter-shoot',
+   424→            playerId: hunter.id,
+   425→            players: get().players.map((p) => ({
+   426→              id: p.id,
+   427→              name: p.name,
+   428→              avatar: p.avatar,
+   429→              alive: p.isAlive,
+   430→              isUser: p.isUser,
+   431→              role: p.role,
+   432→            })),
+   433→            day,
+   434→          })
+   435→          const target = aiRes?.targetId ?? (targets.length > 0 ? randomPick(targets)?.id : null)
+   436→          await get().userHunterShoot(target ?? null)
+   437→          return
+   438→        }
+   439→      }
+   440→
+   441→      // 检查胜负
+   442→      const winner = checkWinner(finalPlayers)
+   443→      if (winner) {
+   444→        get().addLog({
+   445→          type: 'result',
+   446→          day,
+   447→          phase: 'game-over',
+   448→          content: winner === 'good' ? '🎉 好人阵营胜利！所有狼人已被消灭。' : '🌙 狼人阵营胜利！',
+   449→        })
+   450→        set({ winner, phase: 'game-over', processing: false })
+   451→        setTimeout(() => set({ view: 'result' }), 1200)
+   452→        return
+   453→      }
+   454→
+   455→      // 进入白天
+   456→      set({ phase: 'day-announce', processing: false, speeches: [], currentSpeaker: null })
+   457→      await delay(800)
+   458→      get().proceedDayPhase()
+   459→      return
+   460→    }
+   461→
+   462→    set({ processing: false })
+   463→  },
+   464→
+   465→  // 用户夜晚行动
+   466→  userNightAction: async (action) => {
+   467→    const state = get()
+   468→    set((s) => ({
+   469→      nightAction: { ...(s.nightAction as NightAction), ...action },
+   470→    }))
+   471→
+   472→    // 记录日志
+   473→    const phase = state.phase
+   474→    if (phase === 'night-guard') {
+   475→      get().addLog({
+   476→        type: 'action',
+   477→        day: state.day,
+   478→        phase,
+   479→        playerId: state.userPlayerId,
+   480→        playerName: '你',
+   481→        content: action.guardTarget !== undefined ? `你守护了 ${action.guardTarget} 号玩家` : '你今晚空守',
+   482→      })
+   483→    } else if (phase === 'night-wolf') {
+   484→      get().addLog({
+   485→        type: 'action',
+   486→        day: state.day,
+   487→        phase,
+   488→        playerId: state.userPlayerId,
+   489→        playerName: '你',
+   490→        content: action.wolfTarget !== undefined ? `你选择了击杀 ${action.wolfTarget} 号玩家` : '你今晚空刀',
+   491→      })
+   492→    } else if (phase === 'night-seer') {
+   493→      if (action.seerTarget !== undefined) {
+   494→        const t = state.players.find((p) => p.id === action.seerTarget)
+   495→        const result = t && isWolf(t.role) ? '狼人' : '好人'
+   496→        action.seerResult = t && isWolf(t.role) ? 'wolf' : 'good'
+   497→        get().addLog({
+   498→          type: 'action',
+   499→          day: state.day,
+   500→          phase,
+   501→          playerId: state.userPlayerId,
+   502→          playerName: '你',
+   503→          content: `你查验了 ${action.seerTarget} 号玩家，结果是【${result}】`,
+   504→        })
+   505→      }
+   506→    } else if (phase === 'night-witch') {
+   507→      if (action.witchSave) {
+   508→        get().addLog({
+   509→          type: 'action',
+   510→          day: state.day,
+   511→          phase,
+   512→          content: '你使用了解药救人',
+   513→        })
+   514→      }
+   515→      if (action.witchPoisonTarget !== undefined) {
+   516→        get().addLog({
+   517→          type: 'action',
+   518→          day: state.day,
+   519→          phase,
+   520→          content: `你毒杀了 ${action.witchPoisonTarget} 号玩家`,
+   521→        })
+   522→      }
+   523→      if (!action.witchSave && action.witchPoisonTarget === undefined) {
+   524→        get().addLog({
+   525→          type: 'action',
+   526→          day: state.day,
+   527→          phase,
+   528→          content: '你今晚没有使用任何药剂',
+   529→        })
+   530→      }
+   531→    }
+   532→
+   533→    // 推进到下一阶段
+   534→    const nextPhase: Record<string, GamePhase> = {
+   535→      'night-guard': 'night-wolf',
+   536→      'night-wolf': 'night-seer',
+   537→      'night-seer': 'night-witch',
+   538→      'night-witch': 'night-end',
+   539→    }
+   540→    const np = nextPhase[phase]
+   541→    set({ phase: np, processing: true })
+   542→    await delay(400)
+   543→    // 继续夜晚流程
+   544→    get().proceedNightPhase()
+   545→  },
+   546→
+   547→  // ========== 白天流程 ==========
+   548→  proceedDayPhase: async () => {
+   549→    const state = get()
+   550→    if (state.processing) return
+   551→    const day = state.day
+   552→
+   553→    if (state.phase === 'day-announce') {
+   554→      const deaths = state.killedThisNight
+   555→      if (deaths.length === 0) {
+   556→        get().addLog({
+   557→          type: 'day',
+   558→          day,
+   559→          phase: 'day-announce',
+   560→          content: `📋 昨晚平安夜，无人死亡。现在开始自由讨论。`,
+   561→        })
+   562→      } else {
+   563→        const names = deaths.map((id) => `${id}号`).join('、')
+   564→        get().addLog({
+   565→          type: 'day',
+   566→          day,
+   567→          phase: 'day-announce',
+   568→          content: `📋 昨晚 ${names} 玩家死亡。现在开始自由讨论，找出狼人！`,
+   569→        })
+   570→      }
+   571→      set({ phase: 'day-discuss', speeches: [], currentSpeaker: null, processing: false })
+   572→      await delay(600)
+   573→      get().proceedDayPhase()
+   574→      return
+   575→    }
+   576→
+   577→    if (state.phase === 'day-discuss') {
+   578→      // 按顺序发言：存活玩家从某个起始点开始
+   579→      const alive = alivePlayers(state.players)
+   580→      if (state.currentSpeaker === null) {
+   581→        // 第一位发言者：随机选一个存活玩家
+   582→        const startIdx = Math.floor(Math.random() * alive.length)
+   583→        set({ currentSpeaker: alive[startIdx].id })
+   584→      }
+   585→
+   586→      const currentId = get().currentSpeaker
+   587→      if (currentId === null) {
+   588→        // 所有人发言完毕，进入投票
+   589→        set({ phase: 'day-vote', currentSpeaker: null, votes: [], processing: false })
+   590→        await delay(500)
+   591→        get().proceedDayPhase()
+   592→        return
+   593→      }
+   594→
+   595→      const speaker = get().players.find((p) => p.id === currentId)
+   596→      if (!speaker || !speaker.isAlive) {
+   597→        // 跳到下一个
+   598→        const idx = alive.findIndex((p) => p.id === currentId)
+   599→        const next = idx >= 0 && idx < alive.length - 1 ? alive[idx + 1].id : null
+   600→        set({ currentSpeaker: next })
+   601→        get().proceedDayPhase()
+   602→        return
+   603→      }
+   604→
+   605→      if (speaker.isUser) {
+   606→        // 等待用户发言
+   607→        set({ processing: false })
+   608→        return
+   609→      }
+   610→
+   611→      // AI 发言
+   612→      set({ speaking: true, processing: true })
+   613→      const aiRes = await callAI({
+   614→        action: 'day-speak',
+   615→        playerId: speaker.id,
+   616→        players: get().players.map((p) => ({
+   617→          id: p.id,
+   618→          name: p.name,
+   619→          avatar: p.avatar,
+   620→          alive: p.isAlive,
+   621→          isUser: p.isUser,
+   622→          role: p.role,
+   623→        })),
+   624→        speeches: get().speeches,
+   625→        day,
+   626→        killedThisNight: get().killedThisNight,
+   627→      })
+   628→      const content = aiRes?.content || '我暂时没有线索，先听听大家的。'
+   629→      const speech: Speech = {
+   630→        playerId: speaker.id,
+   631→        playerName: speaker.name,
+   632→        content,
+   633→        isUser: false,
+   634→      }
+   635→      set((s) => ({
+   636→        speeches: [...s.speeches, speech],
+   637→        speaking: false,
+   638→      }))
+   639→      get().addLog({
+   640→        type: 'speech',
+   641→        day,
+   642→        phase: 'day-discuss',
+   643→        playerId: speaker.id,
+   644→        playerName: speaker.name,
+   645→        content: `${speaker.name}(${speaker.id}号)：${content}`,
+   646→      })
+   647→      await delay(800)
+   648→
+   649→      // 下一个发言者
+   650→      const idx = alive.findIndex((p) => p.id === currentId)
+   651→      const next = idx >= 0 && idx < alive.length - 1 ? alive[idx + 1].id : null
+   652→      set({ currentSpeaker: next, processing: false })
+   653→      if (next === null) {
+   654→        // 发言结束，进入投票
+   655→        set({ phase: 'day-vote', votes: [], processing: false })
+   656→        await delay(500)
+   657→        get().proceedDayPhase()
+   658→        return
+   659→      }
+   660→      get().proceedDayPhase()
+   661→      return
+   662→    }
+   663→
+   664→    if (state.phase === 'day-vote') {
+   665→      const alive = alivePlayers(state.players)
+   666→      // 收集AI投票
+   667→      const existingVotes = get().votes
+   668→      const votedIds = new Set(existingVotes.map((v) => v.voterId))
+   669→      const userVoted = votedIds.has(state.userPlayerId)
+   670→      const userAlive = alive.some((p) => p.id === state.userPlayerId)
+   671→
+   672→      // 如果用户存活且未投票，等待用户
+   673→      if (userAlive && !userVoted) {
+   674→        set({ processing: false })
+   675→        return
+   676→      }
+   677→
+   678→      // 收集所有AI存活玩家的投票
+   679→      set({ processing: true })
+   680→      for (const p of alive) {
+   681→        if (p.isUser) continue
+   682→        if (votedIds.has(p.id)) continue
+   683→        const aiRes = await callAI({
+   684→          action: 'day-vote',
+   685→          playerId: p.id,
+   686→          players: get().players.map((pp) => ({
+   687→            id: pp.id,
+   688→            name: pp.name,
+   689→            avatar: pp.avatar,
+   690→            alive: pp.isAlive,
+   691→            isUser: pp.isUser,
+   692→            role: pp.role,
+   693→          })),
+   694→          speeches: get().speeches,
+   695→          day,
+   696→        })
+   697→        const targetId = aiRes?.targetId ?? null
+   698→        const target = targetId !== null ? get().players.find((pp) => pp.id === targetId) : null
+   699→        const vote: VoteRecord = {
+   700→          voterId: p.id,
+   701→          voterName: p.name,
+   702→          targetId,
+   703→          targetName: target ? target.name : null,
+   704→        }
+   705→        set((s) => ({ votes: [...s.votes, vote] }))
+   706→        votedIds.add(p.id)
+   707→        await delay(150)
+   708→      }
+   709→
+   710→      // 统计投票
+   711→      const votes = get().votes
+   712→      const tally = tallyVotes(votes.map((v) => ({ voterId: v.voterId, targetId: v.targetId })))
+   713→      get().addLog({
+   714→        type: 'vote',
+   715→        day,
+   716→        phase: 'day-result',
+   717→        content:
+   718→          tally.winnerId === null
+   719→            ? tally.tie
+   720→              ? `投票平票，无人出局。`
+   721→              : `全员弃票，无人出局。`
+   722→            : `${tally.winnerId}号玩家被投票放逐！`,
+   723→      })
+   724→
+   725→      // 投票详情日志
+   726→      const detail = votes
+   727→        .map((v) => `${v.voterName}→${v.targetName || '弃票'}`)
+   728→        .join('，')
+   729→      get().addLog({
+   730→        type: 'vote',
+   731→        day,
+   732→        phase: 'day-result',
+   733→        content: `投票详情：${detail}`,
+   734→      })
+   735→
+   736→      let finalPlayers = get().players
+   737→      if (tally.winnerId !== null) {
+   738→        finalPlayers = get().players.map((p) =>
+   739→          p.id === tally.winnerId
+   740→            ? { ...p, isAlive: false, deathReason: '被投票放逐', deathDay: day }
+   741→            : p,
+   742→        )
+   743→        set({ players: finalPlayers })
+   744→      }
+   745→
+   746→      // 检查猎人（被投票出局）
+   747→      const outHunter = finalPlayers.find(
+   748→        (p) => !p.isAlive && p.id === tally.winnerId && p.role === 'hunter',
+   749→      )
+   750→      if (outHunter) {
+   751→        set({ hunterPending: outHunter.id, phase: 'hunter-shoot', processing: false })
+   752→        if (outHunter.isUser) {
+   753→          return
+   754→        } else {
+   755→          const targets = alivePlayers(finalPlayers)
+   756→          const aiRes = await callAI({
+   757→            action: 'hunter-shoot',
+   758→            playerId: outHunter.id,
+   759→            players: get().players.map((p) => ({
+   760→              id: p.id,
+   761→              name: p.name,
+   762→              avatar: p.avatar,
+   763→              alive: p.isAlive,
+   764→              isUser: p.isUser,
+   765→              role: p.role,
+   766→            })),
+   767→            day,
+   768→          })
+   769→          const target = aiRes?.targetId ?? (targets.length > 0 ? randomPick(targets)?.id : null)
+   770→          await get().userHunterShoot(target ?? null)
+   771→          return
+   772→        }
+   773→      }
+   774→
+   775→      // 检查胜负
+   776→      const winner = checkWinner(finalPlayers)
+   777→      if (winner) {
+   778→        get().addLog({
+   779→          type: 'result',
+   780→          day,
+   781→          phase: 'game-over',
+   782→          content: winner === 'good' ? '🎉 好人阵营胜利！' : '🌙 狼人阵营胜利！',
+   783→        })
+   784→        set({ winner, phase: 'game-over', processing: false })
+   785→        setTimeout(() => set({ view: 'result' }), 1200)
+   786→        return
+   787→      }
+   788→
+   789→      // 进入下一夜
+   790→      set({
+   791→        phase: 'night-start',
+   792→        day: day + 1,
+   793→        speeches: [],
+   794→        votes: [],
+   795→        currentSpeaker: null,
+   796→        killedThisNight: [],
+   797→        processing: false,
+   798→      })
+   799→      await delay(800)
+   800→      get().proceedNightPhase()
+   801→      return
+   802→    }
+   803→  },
+   804→
+   805→  userSpeak: async (content) => {
+   806→    const state = get()
+   807→    const speaker = state.players.find((p) => p.id === state.userPlayerId)
+   808→    if (!speaker) return
+   809→    const speech: Speech = {
+   810→      playerId: speaker.id,
+   811→      playerName: speaker.name,
+   812→      content,
+   813→      isUser: true,
+   814→    }
+   815→    set((s) => ({ speeches: [...s.speeches, speech] }))
+   816→    get().addLog({
+   817→      type: 'speech',
+   818→      day: state.day,
+   819→      phase: 'day-discuss',
+   820→      playerId: speaker.id,
+   821→      playerName: speaker.name,
+   822→      content: `${speaker.name}(${speaker.id}号)：${content}`,
+   823→    })
+   824→    // 下一个发言者
+   825→    const alive = alivePlayers(get().players)
+   826→    const idx = alive.findIndex((p) => p.id === speaker.id)
+   827→    const next = idx >= 0 && idx < alive.length - 1 ? alive[idx + 1].id : null
+   828→    set({ currentSpeaker: next, processing: false })
+   829→    if (next === null) {
+   830→      set({ phase: 'day-vote', votes: [], processing: false })
+   831→      await delay(500)
+   832→      get().proceedDayPhase()
+   833→      return
+   834→    }
+   835→    get().proceedDayPhase()
+   836→  },
+   837→
+   838→  skipSpeak: async () => {
+   839→    const state = get()
+   840→    const speaker = state.players.find((p) => p.id === state.userPlayerId)
+   841→    if (!speaker) return
+   842→    get().addLog({
+   843→      type: 'speech',
+   844→      day: state.day,
+   845→      phase: 'day-discuss',
+   846→      playerId: speaker.id,
+   847→      playerName: speaker.name,
+   848→      content: `${speaker.name}(${speaker.id}号)：我暂时没什么要说的。`,
+   849→    })
+   850→    const alive = alivePlayers(get().players)
+   851→    const idx = alive.findIndex((p) => p.id === speaker.id)
+   852→    const next = idx >= 0 && idx < alive.length - 1 ? alive[idx + 1].id : null
+   853→    set({ currentSpeaker: next, processing: false })
+   854→    if (next === null) {
+   855→      set({ phase: 'day-vote', votes: [], processing: false })
+   856→      await delay(500)
+   857→      get().proceedDayPhase()
+   858→      return
+   859→    }
+   860→    get().proceedDayPhase()
+   861→  },
+   862→
+   863→  userVote: async (targetId) => {
+   864→    const state = get()
+   865→    const voter = state.players.find((p) => p.id === state.userPlayerId)
+   866→    if (!voter) return
+   867→    const target = targetId !== null ? state.players.find((p) => p.id === targetId) : null
+   868→    const vote: VoteRecord = {
+   869→      voterId: voter.id,
+   870→      voterName: voter.name,
+   871→      targetId,
+   872→      targetName: target ? target.name : null,
+   873→    }
+   874→    set((s) => ({ votes: [...s.votes, vote] }))
+   875→    get().addLog({
+   876→      type: 'vote',
+   877→      day: state.day,
+   878→      phase: 'day-vote',
+   879→      playerId: voter.id,
+   880→      playerName: voter.name,
+   881→      content: target ? `你投票给 ${target.name}(${target.id}号)` : '你弃票',
+   882→    })
+   883→    set({ processing: false })
+   884→    get().proceedDayPhase()
+   885→  },
+   886→
+   887→  userHunterShoot: async (targetId) => {
+   888→    const state = get()
+   889→    const hunter = state.players.find((p) => p.id === state.hunterPending)
+   890→    if (!hunter) return
+   891→    if (targetId !== null) {
+   892→      const target = state.players.find((p) => p.id === targetId)
+   893→      set((s) => ({
+   894→        players: s.players.map((p) =>
+   895→          p.id === targetId
+   896→            ? { ...p, isAlive: false, deathReason: '被猎人射杀', deathDay: state.day, hunted: true }
+   897→            : p,
+   898→        ),
+   899→      }))
+   900→      get().addLog({
+   901→        type: 'action',
+   902→        day: state.day,
+   903→        phase: 'hunter-shoot',
+   904→        playerId: hunter.id,
+   905→        playerName: hunter.name,
+   906→        content: `🏹 ${hunter.name} 开枪带走了 ${target?.name}！`,
+   907→      })
+   908→    } else {
+   909→      get().addLog({
+   910→        type: 'action',
+   911→        day: state.day,
+   912→        phase: 'hunter-shoot',
+   913→        playerId: hunter.id,
+   914→        playerName: hunter.name,
+   915→        content: `🏹 ${hunter.name} 没有开枪。`,
+   916→      })
+   917→    }
+   918→    set({ hunterPending: null })
+   919→
+   920→    // 检查胜负
+   921→    const winner = checkWinner(get().players)
+   922→    if (winner) {
+   923→      get().addLog({
+   924→        type: 'result',
+   925→        day: state.day,
+   926→        phase: 'game-over',
+   927→        content: winner === 'good' ? '🎉 好人阵营胜利！' : '🌙 狼人阵营胜利！',
+   928→      })
+   929→      set({ winner, phase: 'game-over', processing: false })
+   930→      setTimeout(() => set({ view: 'result' }), 1200)
+   931→      return
+   932→    }
+   933→
+   934→    // 如果是夜晚结算后的猎人，继续白天
+   935→    const prevPhase = state.phase
+   936→    if (state.day > 0 && (prevPhase === 'hunter-shoot')) {
+   937→      // 判断来自夜晚还是白天：根据当前killedThisNight
+   938→      set({ phase: 'day-announce', processing: false })
+   939→      await delay(600)
+   940→      get().proceedDayPhase()
+   941→      return
+   942→    }
+   943→  },
+   944→}))
+   945→

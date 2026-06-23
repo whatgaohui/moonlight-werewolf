@@ -234,10 +234,54 @@ function fallbackDecision(action: string, body: RequestBody): any {
   if (action === 'day-speak') {
     const me = body.players.find((p) => p.id === body.playerId)
     const role = me?.role
+    const speeches = body.speeches || []
+    const killed = body.killedThisNight || []
+    const pick = (arr: string[]) => arr[Math.floor(Math.random() * arr.length)]
+
     if (role && isWolfRole(role)) {
-      return { content: '我觉得大家都要冷静分析，不要急于站队，我先听听更多人的发言。' }
+      const wolfLines = [
+        '我觉得大家都要冷静分析，不要急于站队，我先听听更多人的发言。',
+        '昨晚的死亡情况有点奇怪，我倾向认为狼人是在针对神职，我们要保护好预言家。',
+        '我感觉有人一直在带节奏，大家要小心被误导，我暂时持观望态度。',
+        '我是好人，希望大家不要冤枉我，我们一起找出真正的狼人。',
+        '从昨晚的刀法来看，狼人应该是有经验的玩家，大家发言要更仔细地分析。',
+      ]
+      return { content: pick(wolfLines) }
     }
-    return { content: '目前信息不多，我倾向先观察，看看后续发言再判断。' }
+    if (role === 'seer') {
+      const seerLines = [
+        '我是预言家！昨晚我查验了一个人，结果让我比较意外，希望大家相信我。',
+        '我跳预言家！我有查验信息，接下来会根据局势报出我的查验结果。',
+        '大家好，我是预言家，昨晚验了一个人是好人，请大家跟我站队。',
+      ]
+      return { content: pick(seerLines) }
+    }
+    if (role === 'witch') {
+      const witchLines = [
+        '昨晚的情况我都看在眼里，有些信息我暂时不方便透露，但我心里有数。',
+        '我是好人，我有自己的判断，希望大家发言时多提供一些有价值的信息。',
+        '我相信预言家会跳出来的，我们先听完所有人的发言再做决定。',
+      ]
+      return { content: pick(witchLines) }
+    }
+    if (role === 'hunter') {
+      const hunterLines = [
+        '我是好人，如果我出局大家会看到我的价值。狼人最好别动我。',
+        '我觉得我们要团结起来，把可疑的人一个个排查，我有自己的底牌。',
+        '昨晚谁死了我很关注，大家发言我会仔细听，可疑的我一定投。',
+      ]
+      return { content: pick(hunterLines) }
+    }
+    // villager
+    const villagerLines = [
+      '目前信息不多，我倾向先观察，看看后续发言再判断。',
+      '昨晚有人死了，我们要从死者的关系入手分析，谁是受益者谁就可疑。',
+      '我觉得大家发言时要表明立场，含糊其辞的可能有问题。',
+      '我是平民，没什么特殊信息，但我愿意跟随预言家的指引。',
+      '从目前的发言来看，有几个人的逻辑不太通，我标记一下。',
+      '平安夜说明守卫或女巫发挥了作用，我们要保护这些神职。',
+    ]
+    return { content: pick(villagerLines) }
   }
   if (action === 'day-vote') {
     return { targetId: null }

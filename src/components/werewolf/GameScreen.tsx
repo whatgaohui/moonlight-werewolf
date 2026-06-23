@@ -6,6 +6,8 @@ import { ROLES, isWolf } from '@/lib/werewolf/roles'
 import { PlayerAvatar } from './PlayerAvatar'
 import { GameLog } from './GameLog'
 import { VoiceInput } from './VoiceInput'
+import { SeerResultDialog } from './SeerResultDialog'
+import { ToastTip } from './ToastTip'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Textarea } from '@/components/ui/textarea'
@@ -150,6 +152,10 @@ export function GameScreen() {
 
   return (
     <div className="relative min-h-screen flex flex-col overflow-hidden">
+      {/* 预言家查验结果弹窗 */}
+      <SeerResultDialog />
+      {/* Toast 提示 */}
+      <ToastTip />
       {/* 背景图 */}
       <div
         className={cn(

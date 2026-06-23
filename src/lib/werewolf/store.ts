@@ -34,6 +34,9 @@ interface WerewolfStore extends WerewolfGameState {
 
   // 日志
   addLog: (entry: Omit<LogEntry, 'id' | 'timestamp'>) => void
+  showToast: (content: string, type?: 'info' | 'success' | 'danger') => void
+  clearToast: () => void
+  confirmSeerResult: () => void
 
   // 夜晚行动（用户）
   userNightAction: (action: Partial<NightAction>) => Promise<void>
@@ -77,6 +80,8 @@ const initialState: WerewolfGameState = {
   killedThisNight: [],
   speaking: false,
   processing: false,
+  seerResultPending: null,
+  toast: null,
 }
 
 // 调用AI后端
@@ -153,6 +158,35 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
     set((s) => ({
       log: [...s.log, { ...entry, id: logId(), timestamp: Date.now() }],
     })),
+
+  showToast: (content, type = 'info') => {
+    const id = logId()
+    set({ toast: { id, content, type } })
+    // 3秒后自动清除
+    setTimeout(() => {
+      const cur = get().toast
+      if (cur && cur.id === id) set({ toast: null })
+    }, 3000)
+  },
+
+  clearToast: () => set({ toast: null }),
+
+  confirmSeerResult: () => {
+    // 用户确认查验结果后，推进夜晚流程
+    set({ seerResultPending: null })
+    const state = get()
+    const nextPhase: Record<string, GamePhase> = {
+      'night-guard': 'night-wolf',
+      'night-wolf': 'night-seer',
+      'night-seer': 'night-witch',
+      'night-witch': 'night-end',
+    }
+    const np = nextPhase['night-seer']
+    set({ phase: np, processing: false })
+    setTimeout(() => {
+      get().proceedNightPhase()
+    }, 300)
+  },
 
   _setProcessing: (v) => set({ processing: v }),
   _setPhase: (p) => set({ phase: p }),
@@ -406,6 +440,18 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
             : `☀️ 第 ${day} 天天亮了，昨晚 ${result.deaths.length} 号玩家死亡。`,
       })
 
+      // 关键事件 Toast 提示
+      if (result.deaths.length === 0) {
+        get().showToast('☀️ 昨晚平安夜，无人死亡', 'success')
+      } else {
+        const userDied = result.deaths.includes(get().userPlayerId)
+        if (userDied) {
+          get().showToast('💀 你在昨晚被击杀了！', 'danger')
+        } else {
+          get().showToast(`☀️ 昨晚 ${result.deaths.map((d) => d + '号').join('、')} 死亡`, 'info')
+        }
+      }
+
       // 检查猎人
       const huntersDied = finalPlayers.filter(
         (p) => !p.isAlive && result.deaths.includes(p.id) && p.role === 'hunter' && !p.poisoned,
@@ -502,6 +548,16 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
           playerName: '你',
           content: `你查验了 ${action.seerTarget} 号玩家，结果是【${result}】`,
         })
+        // 设置待展示的查验结果，暂停流程等用户确认
+        set({
+          seerResultPending: {
+            targetId: action.seerTarget,
+            targetName: t?.name || '',
+            result: action.seerResult!,
+          },
+          nightAction: { ...(get().nightAction as NightAction), seerTarget: action.seerTarget, seerResult: action.seerResult },
+        })
+        return // 不立即推进，等用户查看结果后调用 confirmSeerResult
       }
     } else if (phase === 'night-witch') {
       if (action.witchSave) {
@@ -538,7 +594,9 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
       'night-witch': 'night-end',
     }
     const np = nextPhase[phase]
-    set({ phase: np, processing: true })
+    // 注意：必须设置 processing: false，否则 proceedNightPhase 开头的
+    // if(state.processing) return 会直接退出，导致流程卡死
+    set({ phase: np, processing: false })
     await delay(400)
     // 继续夜晚流程
     get().proceedNightPhase()
@@ -721,6 +779,17 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
               : `全员弃票，无人出局。`
             : `${tally.winnerId}号玩家被投票放逐！`,
       })
+
+      // 投票结果 Toast
+      if (tally.winnerId !== null) {
+        if (tally.winnerId === get().userPlayerId) {
+          get().showToast('出局 你被投票放逐了！', 'danger')
+        } else {
+          get().showToast(`🗳️ ${tally.winnerId}号被投票放逐`, 'info')
+        }
+      } else {
+        get().showToast('🗳️ 投票平票，无人出局', 'info')
+      }
 
       // 投票详情日志
       const detail = votes
