@@ -23,6 +23,8 @@ import {
   randomPick,
 } from './engine'
 import { countRoles } from './configs'
+import { play as playSfx } from './sfx'
+import { recordGame } from './stats'
 
 interface WerewolfStore extends WerewolfGameState {
   // 视图导航
@@ -107,6 +109,29 @@ async function callAI(body: any): Promise<any> {
 // 等待
 function delay(ms: number) {
   return new Promise((r) => setTimeout(r, ms))
+}
+
+// 游戏结束处理（记录战绩+音效）
+function finishGame(winner: 'wolf' | 'good', day: number) {
+  const state = get()
+  const user = state.players.find((p) => p.id === state.userPlayerId)
+  if (user && state.config) {
+    const userWon = ROLES[user.role].faction === winner
+    playSfx(userWon ? 'victory' : 'defeat')
+    // 记录战绩
+    recordGame({
+      configId: state.config.id,
+      configName: state.config.name,
+      playerCount: state.config.playerCount,
+      role: user.role,
+      roleName: ROLES[user.role].name,
+      won: userWon,
+      survived: user.isAlive,
+      day,
+    })
+  }
+  set({ winner, phase: 'game-over', processing: false })
+  setTimeout(() => set({ view: 'result' }), 1200)
 }
 
 export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
@@ -209,6 +234,7 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
         phase: 'night-start',
         content: `🌙 第 ${day} 夜降临，天黑请闭眼...`,
       })
+      playSfx('night')
       set({
         nightAction: { day, deaths: [] },
         killedThisNight: [],
@@ -440,15 +466,18 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
             : `☀️ 第 ${day} 天天亮了，昨晚 ${result.deaths.length} 号玩家死亡。`,
       })
 
-      // 关键事件 Toast 提示
+      // 关键事件 Toast 提示 + 音效
       if (result.deaths.length === 0) {
         get().showToast('☀️ 昨晚平安夜，无人死亡', 'success')
+        playSfx('day')
       } else {
+        playSfx('death')
         const userDied = result.deaths.includes(get().userPlayerId)
         if (userDied) {
           get().showToast('💀 你在昨晚被击杀了！', 'danger')
         } else {
           get().showToast(`☀️ 昨晚 ${result.deaths.map((d) => d + '号').join('、')} 死亡`, 'info')
+          setTimeout(() => playSfx('day'), 600)
         }
       }
 
@@ -493,8 +522,7 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
           phase: 'game-over',
           content: winner === 'good' ? '🎉 好人阵营胜利！所有狼人已被消灭。' : '🌙 狼人阵营胜利！',
         })
-        set({ winner, phase: 'game-over', processing: false })
-        setTimeout(() => set({ view: 'result' }), 1200)
+        finishGame(winner, day)
         return
       }
 
@@ -540,6 +568,7 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
         const t = state.players.find((p) => p.id === action.seerTarget)
         const result = t && isWolf(t.role) ? '狼人' : '好人'
         action.seerResult = t && isWolf(t.role) ? 'wolf' : 'good'
+        playSfx('seerScan')
         get().addLog({
           type: 'action',
           day: state.day,
@@ -780,8 +809,9 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
             : `${tally.winnerId}号玩家被投票放逐！`,
       })
 
-      // 投票结果 Toast
+      // 投票结果 Toast + 音效
       if (tally.winnerId !== null) {
+        playSfx('death')
         if (tally.winnerId === get().userPlayerId) {
           get().showToast('出局 你被投票放逐了！', 'danger')
         } else {
@@ -850,8 +880,7 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
           phase: 'game-over',
           content: winner === 'good' ? '🎉 好人阵营胜利！' : '🌙 狼人阵营胜利！',
         })
-        set({ winner, phase: 'game-over', processing: false })
-        setTimeout(() => set({ view: 'result' }), 1200)
+        finishGame(winner, day)
         return
       }
 
@@ -959,6 +988,7 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
     if (!hunter) return
     if (targetId !== null) {
       const target = state.players.find((p) => p.id === targetId)
+      playSfx('shoot')
       set((s) => ({
         players: s.players.map((p) =>
           p.id === targetId
@@ -995,8 +1025,7 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
         phase: 'game-over',
         content: winner === 'good' ? '🎉 好人阵营胜利！' : '🌙 狼人阵营胜利！',
       })
-      set({ winner, phase: 'game-over', processing: false })
-      setTimeout(() => set({ view: 'result' }), 1200)
+      finishGame(winner, state.day)
       return
     }
 

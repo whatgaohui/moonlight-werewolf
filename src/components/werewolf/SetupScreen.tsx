@@ -40,12 +40,12 @@ export function SetupScreen() {
     { id: 'good', label: '好人阵营', emoji: '✨', desc: '随机神职或平民', color: 'from-emerald-500 to-teal-700' },
     { id: 'wolf', label: '狼人阵营', emoji: '🐺', desc: '当狼人卧底', color: 'from-red-500 to-rose-700' },
   ]
-  // 加入套餐里有的具体神职
+  // 加入套餐里有的具体角色（用 role- 前缀避免与阵营选项 id 冲突）
   const uniqueRoles = [...new Set(selected.roles)] as RoleId[]
   for (const r of uniqueRoles) {
     const def = ROLES[r]
     availableRoles.push({
-      id: r,
+      id: `role-${r}`,
       label: def.name,
       emoji: def.emoji,
       desc: def.nightAction ? '夜晚有行动' : '白天行动',
@@ -118,7 +118,7 @@ export function SetupScreen() {
                           const r = ROLES[role as keyof typeof ROLES]
                           return (
                             <div
-                              key={role}
+                              key={`${config.id}-${role}`}
                               className={cn('flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-gradient-to-r', r.color)}
                             >
                               <span className="opacity-90">{r.emoji}</span>
@@ -182,7 +182,7 @@ export function SetupScreen() {
               })}
             </div>
             {/* 提示：当指定角色但套餐不含时 */}
-            {!['random', 'good', 'wolf'].includes(preferredRole) && !selected.roles.includes(preferredRole as RoleId) && (
+            {preferredRole.startsWith('role-') && !selected.roles.includes(preferredRole.slice(5) as RoleId) && (
               <p className="text-[10px] text-amber-300/70 mt-2 flex items-center gap-1">
                 <Shield className="w-3 h-3" />
                 当前套餐不含此角色，将随机分配
@@ -220,7 +220,7 @@ export function SetupScreen() {
         {/* 底部开始按钮 */}
         <footer className="px-4 pt-3 pb-4 border-t border-amber-200/10 glass-card-strong">
           <Button
-            onClick={() => startGame(selected, preferredRole)}
+            onClick={() => startGame(selected, preferredRole.startsWith('role-') ? preferredRole.slice(5) : preferredRole)}
             size="lg"
             className="w-full h-14 text-base font-bold rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-amber-950 shadow-lg shadow-amber-500/30 active:scale-95 transition-all"
           >

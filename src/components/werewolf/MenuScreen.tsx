@@ -8,11 +8,13 @@ import { Badge } from '@/components/ui/badge'
 import { useState } from 'react'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { BookOpen, Moon, Play, Sparkles, ChevronRight } from 'lucide-react'
+import { BookOpen, Moon, Play, Sparkles, ChevronRight, Trophy } from 'lucide-react'
+import { StatsDialog } from './StatsDialog'
 
 export function MenuScreen() {
   const goToSetup = useWerewolfStore((s) => s.goToSetup)
   const [showRules, setShowRules] = useState(false)
+  const [showStats, setShowStats] = useState(false)
 
   return (
     <div className="relative min-h-screen w-full flex flex-col items-center starry-bg overflow-hidden">
@@ -77,15 +79,15 @@ export function MenuScreen() {
             开始游戏
           </Button>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-2">
             <Button
               variant="outline"
               size="lg"
               onClick={() => setShowRules(true)}
               className="h-14 rounded-2xl glass-card border-amber-200/20 text-amber-100 hover:bg-amber-200/10 active:scale-95 transition-all"
             >
-              <BookOpen className="w-4 h-4 mr-2" />
-              游戏规则
+              <BookOpen className="w-4 h-4 mr-1" />
+              规则
             </Button>
             <Button
               variant="outline"
@@ -93,8 +95,17 @@ export function MenuScreen() {
               onClick={goToSetup}
               className="h-14 rounded-2xl glass-card border-amber-200/20 text-amber-100 hover:bg-amber-200/10 active:scale-95 transition-all"
             >
-              套餐配置
-              <ChevronRight className="w-4 h-4 ml-1" />
+              <ChevronRight className="w-4 h-4 mr-1" />
+              配置
+            </Button>
+            <Button
+              variant="outline"
+              size="lg"
+              onClick={() => setShowStats(true)}
+              className="h-14 rounded-2xl glass-card border-amber-200/20 text-amber-100 hover:bg-amber-200/10 active:scale-95 transition-all"
+            >
+              <Trophy className="w-4 h-4 mr-1" />
+              战绩
             </Button>
           </div>
 
@@ -164,6 +175,9 @@ export function MenuScreen() {
           </ScrollArea>
         </DialogContent>
       </Dialog>
+
+      {/* 战绩弹窗 */}
+      <StatsDialog open={showStats} onOpenChange={setShowStats} />
     </div>
   )
 }
