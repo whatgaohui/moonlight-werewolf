@@ -28,7 +28,7 @@ interface WerewolfStore extends WerewolfGameState {
   // 视图导航
   goToSetup: () => void
   goToMenu: () => void
-  startGame: (config: GameConfig) => void
+  startGame: (config: GameConfig, preferredRole?: string) => void
   confirmRoleReveal: () => void
   restart: () => void
 
@@ -115,8 +115,8 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
   goToSetup: () => set({ view: 'setup' }),
   goToMenu: () => set({ ...initialState }),
 
-  startGame: (config) => {
-    const players = initPlayers(config)
+  startGame: (config, preferredRole = 'random') => {
+    const players = initPlayers(config, preferredRole)
     const user = players.find((p) => p.isUser)!
     const roleCount = countRoles(config.roles as string[])
 
@@ -126,7 +126,7 @@ export const useWerewolfStore = create<WerewolfStore>((set, get) => ({
         type: 'system',
         day: 0,
         phase: 'role-reveal',
-        content: `游戏开始！本局配置：${config.name}，共${config.playerCount}人。`,
+        content: `游戏开始！本局配置：${config.name}，共${config.playerCount}人。你的身份偏好：${preferredRole === 'random' ? '随机' : preferredRole === 'good' ? '好人阵营' : preferredRole === 'wolf' ? '狼人阵营' : ROLES[preferredRole as RoleId]?.name || preferredRole}`,
         timestamp: Date.now(),
       },
     ]

@@ -2,11 +2,14 @@
 
 import { useWerewolfStore } from '@/lib/werewolf/store'
 import { GAME_CONFIGS, countRoles } from '@/lib/werewolf/configs'
-import { ROLES } from '@/lib/werewolf/roles'
+import { ROLES, isWolf } from '@/lib/werewolf/roles'
+import { RoleId } from '@/lib/werewolf/types'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { ArrowLeft, Check, Users, Zap, Crown, Flame } from 'lucide-react'
+import { ArrowLeft, Check, Users, Zap, Crown, Flame, Dices, Shield } from 'lucide-react'
 import { useState } from 'react'
+import { motion, AnimatePresence } from 'framer-motion'
+import { cn } from '@/lib/utils'
 
 const DIFFICULTY_ICON = {
   easy: Zap,
@@ -20,12 +23,35 @@ const DIFFICULTY_LABEL = {
   hard: '进阶',
 }
 
+// 身份偏好选项
+type PrefOption = { id: string; label: string; emoji: string; desc: string; color: string }
+
 export function SetupScreen() {
   const goToMenu = useWerewolfStore((s) => s.goToMenu)
   const startGame = useWerewolfStore((s) => s.startGame)
   const [selectedId, setSelectedId] = useState<string>('standard')
+  const [preferredRole, setPreferredRole] = useState<string>('random')
 
   const selected = GAME_CONFIGS.find((c) => c.id === selectedId)!
+
+  // 根据当前套餐生成可选角色列表（去重）
+  const availableRoles: PrefOption[] = [
+    { id: 'random', label: '随机', emoji: '🎲', desc: '完全随机分配', color: 'from-slate-500 to-slate-700' },
+    { id: 'good', label: '好人阵营', emoji: '✨', desc: '随机神职或平民', color: 'from-emerald-500 to-teal-700' },
+    { id: 'wolf', label: '狼人阵营', emoji: '🐺', desc: '当狼人卧底', color: 'from-red-500 to-rose-700' },
+  ]
+  // 加入套餐里有的具体神职
+  const uniqueRoles = [...new Set(selected.roles)] as RoleId[]
+  for (const r of uniqueRoles) {
+    const def = ROLES[r]
+    availableRoles.push({
+      id: r,
+      label: def.name,
+      emoji: def.emoji,
+      desc: def.nightAction ? '夜晚有行动' : '白天行动',
+      color: def.color,
+    })
+  }
 
   return (
     <div className="relative min-h-screen w-full flex flex-col starry-bg overflow-hidden">
@@ -61,27 +87,20 @@ export function SetupScreen() {
                 <button
                   key={config.id}
                   onClick={() => setSelectedId(config.id)}
-                  className={`w-full text-left rounded-3xl p-4 transition-all active:scale-[0.98] ${
-                    isSelected
-                      ? 'glass-card-strong selected-ring'
-                      : 'glass-card hover:bg-amber-200/5'
-                  }`}
+                  className={cn(
+                    'w-full text-left rounded-3xl p-4 transition-all active:scale-[0.98]',
+                    isSelected ? 'glass-card-strong selected-ring' : 'glass-card hover:bg-amber-200/5',
+                  )}
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-lg font-bold text-amber-100">{config.name}</h3>
-                        <Badge
-                          variant="secondary"
-                          className="bg-amber-400/15 text-amber-200 border-amber-300/20 text-xs"
-                        >
+                        <Badge variant="secondary" className="bg-amber-400/15 text-amber-200 border-amber-300/20 text-xs">
                           <Users className="w-3 h-3 mr-1" />
                           {config.playerCount}人
                         </Badge>
-                        <Badge
-                          variant="outline"
-                          className="border-amber-300/30 text-amber-200/80 text-xs"
-                        >
+                        <Badge variant="outline" className="border-amber-300/30 text-amber-200/80 text-xs">
                           <DiffIcon className="w-3 h-3 mr-1" />
                           {DIFFICULTY_LABEL[config.difficulty]}
                         </Badge>
@@ -100,7 +119,7 @@ export function SetupScreen() {
                           return (
                             <div
                               key={role}
-                              className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-gradient-to-r ${r.color} bg-opacity-20`}
+                              className={cn('flex items-center gap-1 px-2 py-0.5 rounded-full text-xs bg-gradient-to-r', r.color)}
                             >
                               <span className="opacity-90">{r.emoji}</span>
                               <span className="text-white/95 font-medium">{r.name}</span>
@@ -111,11 +130,10 @@ export function SetupScreen() {
                       </div>
                     </div>
                     <div
-                      className={`shrink-0 w-6 h-6 rounded-full border-2 flex items-center justify-center transition-all ${
-                        isSelected
-                          ? 'bg-amber-400 border-amber-300'
-                          : 'border-amber-200/30'
-                      }`}
+                      className={cn(
+                        'shrink-0 w-6 h-6 rounded-full border-2 flex items-center justify-center transition-all',
+                        isSelected ? 'bg-amber-400 border-amber-300' : 'border-amber-200/30',
+                      )}
                     >
                       {isSelected && <Check className="w-4 h-4 text-amber-950" strokeWidth={3} />}
                     </div>
@@ -125,8 +143,55 @@ export function SetupScreen() {
             })}
           </div>
 
-          {/* 选中套餐的角色详情 */}
+          {/* 我的身份偏好选择 - 新增 */}
           <div className="mt-4 glass-card rounded-3xl p-4">
+            <h4 className="text-sm font-bold text-amber-200 mb-1 flex items-center gap-1.5">
+              <Dices className="w-4 h-4" />
+              我的身份偏好
+            </h4>
+            <p className="text-[11px] text-amber-100/50 mb-3">
+              选择你想扮演的角色，或随机分配。再也不怕"每次都是狼人"啦！
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              {availableRoles.map((opt) => {
+                const isSelected = preferredRole === opt.id
+                return (
+                  <button
+                    key={opt.id}
+                    onClick={() => setPreferredRole(opt.id)}
+                    className={cn(
+                      'relative flex flex-col items-center p-2.5 rounded-2xl transition-all active:scale-95',
+                      isSelected ? 'glass-card-strong selected-ring' : 'bg-amber-200/5 hover:bg-amber-200/10',
+                    )}
+                  >
+                    <div className={cn('w-11 h-11 rounded-xl bg-gradient-to-br flex items-center justify-center text-2xl mb-1.5', opt.color)}>
+                      {opt.emoji}
+                    </div>
+                    <div className="text-xs font-bold text-amber-100">{opt.label}</div>
+                    <div className="text-[9px] text-amber-100/50 text-center leading-tight mt-0.5">{opt.desc}</div>
+                    {isSelected && (
+                      <motion.div
+                        layoutId="prefCheck"
+                        className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-amber-400 flex items-center justify-center shadow-lg"
+                      >
+                        <Check className="w-3 h-3 text-amber-950" strokeWidth={3} />
+                      </motion.div>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+            {/* 提示：当指定角色但套餐不含时 */}
+            {!['random', 'good', 'wolf'].includes(preferredRole) && !selected.roles.includes(preferredRole as RoleId) && (
+              <p className="text-[10px] text-amber-300/70 mt-2 flex items-center gap-1">
+                <Shield className="w-3 h-3" />
+                当前套餐不含此角色，将随机分配
+              </p>
+            )}
+          </div>
+
+          {/* 选中套餐的角色详情 */}
+          <div className="mt-3 glass-card rounded-3xl p-4">
             <h4 className="text-sm font-bold text-amber-200 mb-3 flex items-center gap-1.5">
               <span className="text-base">{selected.name}</span>
               <span className="text-amber-100/50 font-normal text-xs">· 角色一览</span>
@@ -135,11 +200,8 @@ export function SetupScreen() {
               {selected.roles.map((role, i) => {
                 const r = ROLES[role]
                 return (
-                  <div
-                    key={i}
-                    className="flex items-center gap-2 p-2 rounded-xl bg-amber-200/5"
-                  >
-                    <div className={`w-9 h-9 rounded-lg bg-gradient-to-br ${r.color} flex items-center justify-center text-lg shrink-0`}>
+                  <div key={i} className="flex items-center gap-2 p-2 rounded-xl bg-amber-200/5">
+                    <div className={cn('w-9 h-9 rounded-lg bg-gradient-to-br flex items-center justify-center text-lg shrink-0', r.color)}>
                       {r.emoji}
                     </div>
                     <div className="min-w-0">
@@ -158,7 +220,7 @@ export function SetupScreen() {
         {/* 底部开始按钮 */}
         <footer className="px-4 pt-3 pb-4 border-t border-amber-200/10 glass-card-strong">
           <Button
-            onClick={() => startGame(selected)}
+            onClick={() => startGame(selected, preferredRole)}
             size="lg"
             className="w-full h-14 text-base font-bold rounded-2xl bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-amber-950 shadow-lg shadow-amber-500/30 active:scale-95 transition-all"
           >

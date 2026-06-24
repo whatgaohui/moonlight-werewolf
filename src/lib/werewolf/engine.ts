@@ -12,11 +12,71 @@ export function shuffle<T>(arr: T[]): T[] {
 }
 
 // 初始化游戏：分配角色，玩家为用户
-export function initPlayers(config: GameConfig): Player[] {
-  const roles = shuffle(config.roles)
-  const userIndex = Math.floor(Math.random() * config.playerCount)
+// preferredRole: 用户偏好角色 - 'random' 随机, 'wolf' 狼人阵营, 'good' 好人阵营, 或具体角色id
+export function initPlayers(config: GameConfig, preferredRole: string = 'random'): Player[] {
   const namePool = shuffle(AI_NAMES).slice(0, config.playerCount)
   const avatarPool = shuffle(AI_AVATARS).slice(0, config.playerCount)
+  const userIndex = Math.floor(Math.random() * config.playerCount)
+
+  let roles = config.roles
+
+  if (preferredRole === 'random') {
+    // 完全随机：洗牌角色，用户拿任意一个
+    roles = shuffle(config.roles)
+  } else if (preferredRole === 'wolf') {
+    // 偏好狼人阵营：把狼人角色优先放到用户位置
+    const wolfRoles = config.roles.filter((r) => isWolf(r as RoleId))
+    const otherRoles = config.roles.filter((r) => !isWolf(r as RoleId))
+    // 随机选一个狼人角色给用户
+    const userWolf = shuffle(wolfRoles)[0]
+    const remainingWolves = wolfRoles.filter((_, i) => i !== wolfRoles.indexOf(userWolf))
+    // 重新组合并洗牌剩余位置
+    const remaining = shuffle([...remainingWolves, ...otherRoles])
+    roles = []
+    for (let i = 0; i < config.playerCount; i++) {
+      if (i === userIndex) {
+        roles.push(userWolf)
+      } else {
+        roles.push(remaining.shift() as RoleId)
+      }
+    }
+  } else if (preferredRole === 'good') {
+    // 偏好好人阵营
+    const goodRoles = config.roles.filter((r) => !isWolf(r as RoleId))
+    const wolfRoles = config.roles.filter((r) => isWolf(r as RoleId))
+    const userGood = shuffle(goodRoles)[0]
+    const remainingGoods = goodRoles.filter((_, i) => i !== goodRoles.indexOf(userGood))
+    const remaining = shuffle([...remainingGoods, ...wolfRoles])
+    roles = []
+    for (let i = 0; i < config.playerCount; i++) {
+      if (i === userIndex) {
+        roles.push(userGood)
+      } else {
+        roles.push(remaining.shift() as RoleId)
+      }
+    }
+  } else {
+    // 指定具体角色（如 'seer'）
+    const targetRole = preferredRole as RoleId
+    const hasRole = config.roles.includes(targetRole)
+    if (hasRole) {
+      const sameRoles = config.roles.filter((r) => r === targetRole)
+      const otherRoles = config.roles.filter((r) => r !== targetRole)
+      // 取一个目标角色给用户
+      const remaining = shuffle([...sameRoles.slice(1), ...otherRoles])
+      roles = []
+      for (let i = 0; i < config.playerCount; i++) {
+        if (i === userIndex) {
+          roles.push(targetRole)
+        } else {
+          roles.push(remaining.shift() as RoleId)
+        }
+      }
+    } else {
+      // 该配置没有此角色，回退随机
+      roles = shuffle(config.roles)
+    }
+  }
 
   const players: Player[] = roles.map((role, i) => ({
     id: i,
